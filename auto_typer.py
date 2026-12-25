@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 import time
+import random
 
 u = c.WinDLL("user32", use_last_error=True)
 u.GetForegroundWindow.restype = w.HWND
@@ -61,6 +62,21 @@ def send(ch):
     batch = (Input * len(keys))(*keys)
     return u.SendInput(len(keys), batch, c.sizeof(Input)) == len(keys)
 
+def character_plan(ch, base, variation, amount, skip, duplicate, random_amount=False):
+    """Return the number of strokes and seconds per stroke."""
+    if random.random() * 100 < variation:
+        if random_amount:
+            amount = random.randint(1, amount)
+        base = max(1, min(300, base + random.choice((-amount, amount))))
+    copies = 1
+    if ch != '\n':
+        if random.random() * 100 < skip:
+            copies = 0
+        elif random.random() * 100 < duplicate:
+            copies = 2
+    return copies, interval(base)
+
+
 def main():
     root = tk.Tk()
     speed = tk.IntVar(root, 140)
@@ -105,7 +121,10 @@ def main():
         button.configure(text='Arm')
         status.set(message)
 
+    repeat_delay = None
+
     def arm():
+        nonlocal repeat_delay
         nonlocal source, pos, armed, waiting, clicked
         if armed:
             disarm()
@@ -114,6 +133,7 @@ def main():
         if not source:
             status.set('Enter some text first.')
             return
+        repeat_delay = None
         armed = True
         for k in (48, 96):
             if not u.RegisterHotKey(hwnd, k, 0x4000, k):
@@ -148,7 +168,7 @@ def main():
         return u.CallWindowProcW(previous, h, msg, wp, lp)
 
     def tick():
-        nonlocal pos, due, clicked
+        nonlocal pos, due, clicked, repeat_delay
         if armed and waiting:
             if u.GetAsyncKeyState(1) < 0:
                 clicked = True
@@ -160,11 +180,21 @@ def main():
             if u.GetForegroundWindow() != target:
                 toggle()
             elif time.monotonic() >= due:
-                if not send(source[pos]):
+                if repeat_delay is None:
+                    variation, skip, duplicate = [
+                        rate.get() if enabled.get() else 0
+                        for enabled, rate in options
+                    ]
+                    copies, delay = character_plan(
+                        source[pos], speed.get(), variation, amount.get(), skip, duplicate, random_amount.get())
+                else:
+                    copies, delay = 1, repeat_delay
+                if copies and not send(source[pos]):
                     disarm('Windows blocked typing. Check the destination app.')
                 else:
-                    pos += 1
-                    delay = interval(speed.get())
+                    repeat_delay = delay if copies == 2 else None
+                    if repeat_delay is None:
+                        pos += 1
                     due = max(due + delay, time.monotonic() + delay / 2)
                     if pos == len(source):
                         disarm('Finished. Press Arm to use again.')
@@ -179,8 +209,39 @@ def main():
                       orient='horizontal', variable=speed, command=change_speed,
                       resolution=1, highlightthickness=0)
     slider.pack(fill='x', pady=(8, 0))
-    button = ttk.Button(frame, text='Arm', command=arm)
-    button.pack(anchor='w', pady=(12,0))
+    bar = ttk.Frame(frame)
+    bar.pack(fill='x', pady=(12, 0))
+    button = ttk.Button(bar, text='Arm', command=arm)
+    button.pack(side='left')
+    panel = ttk.LabelFrame(frame, text='Per-character settings', padding=10)
+
+    def show_settings():
+        if panel.winfo_manager():
+            panel.pack_forget()
+        else:
+            panel.pack(fill='x', pady=(12, 0))
+
+    ttk.Button(bar, text='Settings', command=show_settings).pack(side='right')
+    options = []
+    amount = tk.IntVar(root, 20)
+    random_amount = tk.BooleanVar(root, False)
+    ttk.Checkbutton(panel, text='Use a random change from 1 WPM to the amount above',
+                    variable=random_amount).grid(row=2, column=0, columnspan=3, sticky='w', pady=5)
+    panel.columnconfigure(1, weight=1)
+    for row, label in enumerate(('Randomize speed', 'Skip character', 'Duplicate character')):
+        enabled = tk.BooleanVar(root, False)
+        rate = tk.IntVar(root, 5)
+        options.append((enabled, rate))
+        ttk.Checkbutton(panel, text=label, variable=enabled).grid(row=(0, 3, 4)[row], column=0, sticky='w')
+        tk.Scale(panel, from_=0, to=100, orient='horizontal', variable=rate,
+                 highlightthickness=0).grid(row=(0, 3, 4)[row], column=1, sticky='ew')
+        ttk.Label(panel, text='% chance').grid(row=(0, 3, 4)[row], column=2, padx=6)
+    ttk.Label(panel, text='Speed change (+/-)').grid(row=1, column=0, sticky='w')
+    tk.Scale(panel, from_=1, to=299, orient='horizontal', variable=amount,
+             highlightthickness=0).grid(row=1, column=1, sticky='ew')
+    ttk.Label(panel, text='WPM').grid(row=1, column=2)
+    ttk.Label(panel, text='Skip takes priority over duplicate. Line breaks always type once.').grid(
+        row=5, column=0, columnspan=3, sticky='w', pady=(10, 0))
     previous = setter(hwnd, -4, c.cast(handler, c.c_void_p))
     if not previous:
         raise c.WinError(c.get_last_error())
